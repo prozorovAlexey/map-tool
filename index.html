@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Тактический планировщик</title>
+  <style>
+    /* ===== Сброс и базовые стили ===== */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      background: #1a1a2e;
+      color: #e0e0e0;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      overflow: hidden;
+    }
+
+    /* ===== Тулбар ===== */
+    #toolbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 12px;
+      background: #16213e;
+      border-bottom: 1px solid #0f3460;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+
+    #toolbar .title {
+      font-size: 15px;
+      font-weight: 700;
+      color: #e94560;
+      margin-right: 10px;
+      white-space: nowrap;
+    }
+
+    .tool-btn {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 12px;
+      background: #0f3460;
+      border: 1px solid #1a4a7a;
+      border-radius: 6px;
+      color: #cdd6f4;
+      cursor: pointer;
+      font-size: 13px;
+      transition: background 0.15s, border-color 0.15s;
+      white-space: nowrap;
+      user-select: none;
+    }
+
+    .tool-btn:hover { background: #1a4a8a; border-color: #4a9eff; }
+
+    /* Активный инструмент */
+    .tool-btn.active {
+      background: #e94560;
+      border-color: #ff6b85;
+      color: #fff;
+    }
+
+    /* Разделитель */
+    .sep {
+      width: 1px;
+      height: 28px;
+      background: #0f3460;
+      margin: 0 4px;
+    }
+
+    /* Цветовой пикер для стрелок */
+    #arrowColorWrap {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 13px;
+      color: #aaa;
+    }
+
+    #arrowColor {
+      width: 28px;
+      height: 28px;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      background: none;
+      padding: 0;
+    }
+
+    /* ===== Область canvas ===== */
+    #canvasWrap {
+      position: relative;
+      flex: 1;
+      overflow: hidden;
+    }
+
+    #mainCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: crosshair;
+    }
+
+    /* Курсоры для разных инструментов */
+    #mainCanvas.tool-select  { cursor: default; }
+    #mainCanvas.tool-delete  { cursor: not-allowed; }
+    #mainCanvas.tool-text    { cursor: text; }
+    #mainCanvas.tool-arrow   { cursor: crosshair; }
+
+    /* ===== Inline-инпут для текста ===== */
+    #inlineInput {
+      position: absolute;
+      display: none;
+      background: rgba(0,0,0,0.75);
+      color: #fff;
+      border: 1px solid #4a9eff;
+      border-radius: 4px;
+      padding: 3px 7px;
+      font-size: 15px;
+      outline: none;
+      min-width: 80px;
+      z-index: 100;
+    }
+
+    /* ===== Скрытый input для загрузки файла ===== */
+    #fileInput { display: none; }
+
+    /* ===== Статус-бар ===== */
+    #statusBar {
+      padding: 3px 12px;
+      background: #0d0d1a;
+      font-size: 11px;
+      color: #555;
+      flex-shrink: 0;
+    }
+  </style>
+</head>
+<body>
+
+<!-- ===== Тулбар ===== -->
+<div id="toolbar">
+  <span class="title">⚔ Тактический планировщик</span>
+
+  <button class="tool-btn active" id="btn-arrow"   data-tool="arrow">🏹 Стрелка</button>
+  <button class="tool-btn"        id="btn-text"    data-tool="text">✏️ Текст</button>
+  <button class="tool-btn"        id="btn-select"  data-tool="select">🖱️ Выделение</button>
+  <button class="tool-btn"        id="btn-delete"  data-tool="delete">🗑️ Удалить</button>
+
+  <div class="sep"></div>
+
+  <div id="arrowColorWrap">
+    <label for="arrowColor">Цвет:</label>
+    <input type="color" id="arrowColor" value="#ff0000" title="Цвет стрелки" />
+  </div>
+
+  <div class="sep"></div>
+
+  <button class="tool-btn" id="btn-undo">↩ Undo</button>
+  <button class="tool-btn" id="btn-load">📂 Загрузить карту</button>
+  <button class="tool-btn" id="btn-save">💾 Сохранить PNG</button>
+
+  <input type="file" id="fileInput" accept="image/*" />
+</div>
+
+<!-- ===== Canvas ===== -->
+<div id="canvasWrap">
+  <canvas id="mainCanvas"></canvas>
+  <input type="text" id="inlineInput" placeholder="Введите текст…" maxlength="80" />
+</div>
+
+<!-- ===== Статус-бар ===== -->
+<div id="statusBar" id="statusBar">Инструмент: Стрелка | Ctrl+Z — отмена</div>
+
+<script>
+// ============================================================
+// Константы и состояние приложения
+// ============================================================
+const canvas  = document.getElementById('mainCanvas');
+const ctx     = canvas.getContext('2d');
+const wrap    = document.getElementById('canvasWrap');
+const inputEl = document.getElementById('inlineInput');
+const status  = document.getElementById('statusBar');
+
+// Массив аннотаций: [{type:'arrow'|'label', ...}, ...]
+let annotations = [];
+
+// Undo-стек: массив снимков состояния
+let undoStack = [];
+
+// Фоновое изображение (Image или null для процедурной карты)
+let bgImage = null;
+
+// Текущий инструмент
+let currentTool = 'arrow';
+
+// Выбранный элемент (для инструмента select)
+let selectedIndex = -1;
+
+// Состояние drag при рисовании стрелки
+let isDrawing = false;
+let drawStart = { x: 0, y: 0 };
+
+// Состояние drag при перемещении элемента
+let isDragging = false;
+let dragIndex  = -1;
+let dragOffset = { x: 0, y: 0 };
+
+// Параметры для resize canvas при изменении окна
+function resizeCanvas() {
+  const w = wrap.clientWidth;
+  const h = wrap.clientHeight;
+  // Сохраняем аннотации — canvas.width/height не меняем под данные
+  canvas.width  = w;
+  canvas.height = h;
+  redrawCanvas();
+}
+
+// ============================================================
+// Процедурная карта (фон по умолчанию)
+// ============================================================
+function drawProceduralMap() {
+  const w = canvas.width;
+  const h = canvas.height;
+
+  // Тёмно-зелёный фон
+  ctx.fillStyle = '#1a2f1a';
+  ctx.fillRect(0, 0, w, h);
+
+  // Сетка
+  ctx.strokeStyle = 'rgba(80,120,80,0.35)';
+  ctx.lineWidth = 1;
+  const step = 50;
+  for (let x = 0; x <= w; x += step) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+  }
+  for (let y = 0; y <= h; y += step) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+  }
+
+  // Геометрические зоны как ориентиры
+  const zones = [
+    { x: w*0.1, y: h*0.1, rx: w*0.12, ry: h*0.08, color: 'rgba(100,60,20,0.45)', label: 'База А' },
+    { x: w*0.8, y: h*0.15, rx: w*0.10, ry: h*0.09, color: 'rgba(20,60,100,0.45)', label: 'База Б' },
+    { x: w*0.5, y: h*0.5,  rx: w*0.08, ry: h*0.07, color: 'rgba(120,100,0,0.45)', label: 'Центр' },
+    { x: w*0.2, y: h*0.75, rx: w*0.09, ry: h*0.06, color: 'rgba(60,20,100,0.40)', label: 'Точка C' },
+    { x: w*0.75, y: h*0.7, rx: w*0.09, ry: h*0.06, color: 'rgba(20,100,60,0.40)', label: 'Точка D' },
+  ];
+
+  zones.forEach(z => {
+    // Эллипс зоны
+    ctx.beginPath();
+    ctx.ellipse(z.x, z.y, z.rx, z.ry, 0, 0, Math.PI * 2);
+    ctx.fillStyle = z.color;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(200,200,200,0.25)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // Подпись зоны
+    ctx.font = 'bold 13px Segoe UI, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText(z.label, z.x, z.y + 4);
+  });
+
+  // Дороги (линии между зонами)
+  ctx.strokeStyle = 'rgba(180,160,80,0.3)';
+  ctx.lineWidth = 6;
+  ctx.setLineDash([12, 8]);
+  const roads = [[0,1],[1,2],[2,3],[2,4],[0,3]];
+  roads.forEach(([a, b]) => {
+    ctx.beginPath();
+    ctx.moveTo(zones[a].x, zones[a].y);
+    ctx.lineTo(zones[b].x, zones[b].y);
+    ctx.stroke();
+  });
+  ctx.setLineDash([]);
+}
+
+// ============================================================
+// Отрисовка стрелки
+// ============================================================
+function drawArrow(x1, y1, x2, y2, color, lineWidth) {
+  const headLen = 14;
+  const headAngle = Math.PI / 6;
+  const angle = Math.atan2(y2 - y1, x2 - x1);
+
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.fillStyle   = color;
+  ctx.lineWidth   = lineWidth || 2.5;
+  ctx.lineCap     = 'round';
+  ctx.lineJoin    = 'round';
+
+  // Линия
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+
+  // Наконечник (закрашенный треугольник)
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(
+    x2 - headLen * Math.cos(angle - headAngle),
+    y2 - headLen * Math.sin(angle - headAngle)
+  );
+  ctx.lineTo(
+    x2 - headLen * Math.cos(angle + headAngle),
+    y2 - headLen * Math.sin(angle + headAngle)
+  );
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+// ============================================================
+// Отрисовка надписи
+// ============================================================
+function drawLabel(x, y, text, color) {
+  ctx.save();
+  ctx.font = 'bold 15px Segoe UI, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+
+  // Тёмная обводка для читаемости
+  ctx.strokeStyle = 'rgba(0,0,0,0.85)';
+  ctx.lineWidth   = 4;
+  ctx.strokeText(text, x, y);
+
+  // Белый цвет (или заданный)
+  ctx.fillStyle = color || '#ffffff';
+  ctx.fillText(text, x, y);
+
+  ctx.restore();
+}
+
+// ============================================================
+// Подсветка выбранного элемента
+// ============================================================
+function drawSelection(ann) {
+  ctx.save();
+  ctx.strokeStyle = '#4a9eff';
+  ctx.lineWidth   = 2;
+  ctx.setLineDash([5, 4]);
+
+  if (ann.type === 'arrow') {
+    const pad = 6;
+    const dx = ann.x2 - ann.x1, dy = ann.y2 - ann.y1;
+    const len = Math.hypot(dx, dy) || 1;
+    const nx = -dy/len * pad, ny = dx/len * pad;
+    ctx.beginPath();
+    ctx.moveTo(ann.x1 + nx, ann.y1 + ny);
+    ctx.lineTo(ann.x2 + nx, ann.y2 + ny);
+    ctx.lineTo(ann.x2 - nx, ann.y2 - ny);
+    ctx.lineTo(ann.x1 - nx, ann.y1 - ny);
+    ctx.closePath();
+    ctx.stroke();
+  } else if (ann.type === 'label') {
+    const bb = getLabelBBox(ann);
+    ctx.strokeRect(bb.x - 3, bb.y - 3, bb.w + 6, bb.h + 6);
+  }
+
+  ctx.setLineDash([]);
+  ctx.restore();
+}
+
+// ============================================================
+// Полная перерисовка canvas (фон → аннотации → выделение)
+// ============================================================
+function redrawCanvas() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Фон
+  if (bgImage) {
+    ctx.drawImage(bgImage, 0, 0, canvas.width, canvas.height);
+  } else {
+    drawProceduralMap();
+  }
+
+  // Все аннотации
+  annotations.forEach((ann, i) => {
+    if (ann.type === 'arrow') {
+      drawArrow(ann.x1, ann.y1, ann.x2, ann.y2, ann.color);
+    } else if (ann.type === 'label') {
+      drawLabel(ann.x, ann.y, ann.text, ann.color);
+    }
+
+    // Подсветка выбранного
+    if (i === selectedIndex && currentTool === 'select') {
+      drawSelection(ann);
+    }
+  });
+}
+
+// ============================================================
+// Хит-тест: возвращает индекс элемента под точкой (x,y)
+// ============================================================
+function hitTest(x, y) {
+  // Проходим в обратном порядке (верхние слои первые)
+  for (let i = annotations.length - 1; i >= 0; i--) {
+    const ann = annotations[i];
+
+    if (ann.type === 'label') {
+      const bb = getLabelBBox(ann);
+      if (x >= bb.x && x <= bb.x + bb.w && y >= bb.y && y <= bb.y + bb.h) {
+        return i;
+      }
+    }
+
+    if (ann.type === 'arrow') {
+      // Расстояние от точки до отрезка
+      const dist = pointToSegmentDist(x, y, ann.x1, ann.y1, ann.x2, ann.y2);
+      if (dist <= 8) return i;
+    }
+  }
+  return -1;
+}
+
+// Bounding box надписи
+function getLabelBBox(ann) {
+  ctx.save();
+  ctx.font = 'bold 15px Segoe UI, sans-serif';
+  ctx.textBaseline = 'top';
+  const metrics = ctx.measureText(ann.text);
+  ctx.restore();
+  return { x: ann.x, y: ann.y, w: metrics.width, h: 18 };
+}
+
+// Расстояние от точки (px,py) до отрезка (x1,y1)-(x2,y2)
+function pointToSegmentDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const lenSq = dx*dx + dy*dy;
+  if (lenSq === 0) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1)*dx + (py - y1)*dy) / lenSq;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t*dx), py - (y1 + t*dy));
+}
+
+// ============================================================
+// Undo: сохранение и восстановление состояния
+// ============================================================
+function saveUndo() {
+  undoStack.push(JSON.parse(JSON.stringify(annotations)));
+  if (undoStack.length > 50) undoStack.shift();
+}
+
+function undo() {
+  if (undoStack.length === 0) return;
+  annotations = undoStack.pop();
+  selectedIndex = -1;
+  redrawCanvas();
+  updateStatus();
+}
+
+// ============================================================
+// Получение координат события (мышь или touch) относительно canvas
+// ============================================================
+function getEventPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width  / rect.width;
+  const scaleY = canvas.height / rect.height;
+
+  if (e.touches && e.touches.length > 0) {
+    return {
+      x: (e.touches[0].clientX - rect.left) * scaleX,
+      y: (e.touches[0].clientY - rect.top)  * scaleY,
+    };
+  }
+  return {
+    x: (e.clientX - rect.left) * scaleX,
+    y: (e.clientY - rect.top)  * scaleY,
+  };
+}
+
+// ============================================================
+// Обработчики мыши/touch
+// ============================================================
+
+// --- Нажатие (mousedown / touchstart) ---
+function onPointerDown(e) {
+  e.preventDefault();
+  const pos = getEventPos(e);
+
+  if (currentTool === 'arrow') {
+    isDrawing = true;
+    drawStart = pos;
+
+  } else if (currentTool === 'text') {
+    showInlineInput(pos.x, pos.y);
+
+  } else if (currentTool === 'select') {
+    const idx = hitTest(pos.x, pos.y);
+    if (idx !== -1) {
+      selectedIndex = idx;
+      isDragging = true;
+      dragIndex  = idx;
+      const ann  = annotations[idx];
+      // Смещение внутри элемента
+      if (ann.type === 'arrow') {
+        dragOffset = { x: pos.x - ann.x1, y: pos.y - ann.y1 };
+      } else {
+        dragOffset = { x: pos.x - ann.x, y: pos.y - ann.y };
+      }
+      saveUndo();
+    } else {
+      selectedIndex = -1;
+    }
+    redrawCanvas();
+
+  } else if (currentTool === 'delete') {
+    const idx = hitTest(pos.x, pos.y);
+    if (idx !== -1) {
+      saveUndo();
+      annotations.splice(idx, 1);
+      selectedIndex = -1;
+      redrawCanvas();
+      updateStatus();
+    }
+  }
+}
+
+// --- Движение (mousemove / touchmove) ---
+function onPointerMove(e) {
+  e.preventDefault();
+  const pos = getEventPos(e);
+
+  if (currentTool === 'arrow' && isDrawing) {
+    // Предпросмотр стрелки в процессе рисования
+    redrawCanvas();
+    const color = document.getElementById('arrowColor').value;
+    drawArrow(drawStart.x, drawStart.y, pos.x, pos.y, color);
+
+  } else if (currentTool === 'select' && isDragging && dragIndex !== -1) {
+    const ann = annotations[dragIndex];
+    if (ann.type === 'arrow') {
+      const dx = ann.x2 - ann.x1, dy = ann.y2 - ann.y1;
+      ann.x1 = pos.x - dragOffset.x;
+      ann.y1 = pos.y - dragOffset.y;
+      ann.x2 = ann.x1 + dx;
+      ann.y2 = ann.y1 + dy;
+    } else {
+      ann.x = pos.x - dragOffset.x;
+      ann.y = pos.y - dragOffset.y;
+    }
+    redrawCanvas();
+  }
+}
+
+// --- Отпускание (mouseup / touchend) ---
+function onPointerUp(e) {
+  e.preventDefault();
+  const pos = (e.changedTouches && e.changedTouches.length > 0)
+    ? (() => {
+        const rect = canvas.getBoundingClientRect();
+        const scaleX = canvas.width  / rect.width;
+        const scaleY = canvas.height / rect.height;
+        return {
+          x: (e.changedTouches[0].clientX - rect.left) * scaleX,
+          y: (e.changedTouches[0].clientY - rect.top)  * scaleY,
+        };
+      })()
+    : getEventPos(e);
+
+  if (currentTool === 'arrow' && isDrawing) {
+    isDrawing = false;
+    const dx = pos.x - drawStart.x, dy = pos.y - drawStart.y;
+    // Игнорируем слишком короткие стрелки (< 10px)
+    if (Math.hypot(dx, dy) >= 10) {
+      saveUndo();
+      const color = document.getElementById('arrowColor').value;
+      annotations.push({ type: 'arrow', x1: drawStart.x, y1: drawStart.y,
+                          x2: pos.x, y2: pos.y, color });
+    }
+    redrawCanvas();
+    updateStatus();
+  }
+
+  if (currentTool === 'select' && isDragging) {
+    isDragging = false;
+    dragIndex  = -1;
+    redrawCanvas();
+  }
+}
+
+// ============================================================
+// Inline-инпут для текстовых меток
+// ============================================================
+let pendingTextPos = null;
+
+function showInlineInput(cx, cy) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = rect.width  / canvas.width;
+  const scaleY = rect.height / canvas.height;
+
+  // Позиционируем поверх canvas
+  inputEl.style.left = (rect.left + cx * scaleX + wrap.scrollLeft) + 'px';
+  inputEl.style.top  = (rect.top  + cy * scaleY + wrap.scrollTop)  + 'px';
+
+  // Позиция в пикселях canvas (для сохранения аннотации)
+  pendingTextPos = { x: cx, y: cy };
+
+  inputEl.value   = '';
+  inputEl.style.display = 'block';
+  inputEl.focus();
+}
+
+// Подтверждение текста по Enter или потере фокуса
+function commitText() {
+  const text = inputEl.value.trim();
+  inputEl.style.display = 'none';
+
+  if (text && pendingTextPos) {
+    saveUndo();
+    annotations.push({ type: 'label', x: pendingTextPos.x, y: pendingTextPos.y,
+                        text, color: '#ffffff' });
+    redrawCanvas();
+    updateStatus();
+  }
+  pendingTextPos = null;
+}
+
+inputEl.addEventListener('keydown', e => {
+  if (e.key === 'Enter')  { e.preventDefault(); commitText(); }
+  if (e.key === 'Escape') { inputEl.style.display = 'none'; pendingTextPos = null; }
+});
+inputEl.addEventListener('blur', commitText);
+
+// ============================================================
+// Привязка событий canvas
+// ============================================================
+canvas.addEventListener('mousedown',  onPointerDown);
+canvas.addEventListener('mousemove',  onPointerMove);
+canvas.addEventListener('mouseup',    onPointerUp);
+canvas.addEventListener('touchstart', onPointerDown, { passive: false });
+canvas.addEventListener('touchmove',  onPointerMove, { passive: false });
+canvas.addEventListener('touchend',   onPointerUp,   { passive: false });
+
+// Глобальный Ctrl+Z
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+    e.preventDefault();
+    undo();
+  }
+});
+
+// ============================================================
+// Тулбар: переключение инструментов
+// ============================================================
+const toolButtons = document.querySelectorAll('.tool-btn[data-tool]');
+
+toolButtons.forEach(btn => {
+  btn.addEventListener('click', () => {
+    currentTool   = btn.dataset.tool;
+    selectedIndex = -1;
+
+    // Убираем активное состояние со всех кнопок
+    toolButtons.forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+
+    // Курсор canvas
+    canvas.className = 'tool-' + currentTool;
+
+    // Скрыть инпут если переключились
+    inputEl.style.display = 'none';
+    pendingTextPos = null;
+
+    redrawCanvas();
+    updateStatus();
+  });
+});
+
+// ============================================================
+// Кнопка Undo
+// ============================================================
+document.getElementById('btn-undo').addEventListener('click', undo);
+
+// ============================================================
+// Загрузка своей карты
+// ============================================================
+document.getElementById('btn-load').addEventListener('click', () => {
+  document.getElementById('fileInput').click();
+});
+
+document.getElementById('fileInput').addEventListener('change', e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    bgImage = img;
+    URL.revokeObjectURL(url);
+    redrawCanvas();
+  };
+  img.src = url;
+  // Сбрасываем input чтобы можно было загрузить тот же файл повторно
+  e.target.value = '';
+});
+
+// ============================================================
+// Сохранение PNG
+// ============================================================
+document.getElementById('btn-save').addEventListener('click', () => {
+  // Убираем подсветку выделения перед сохранением
+  const prevSelected = selectedIndex;
+  selectedIndex = -1;
+  redrawCanvas();
+
+  const link = document.createElement('a');
+  link.download = 'tactical-map.png';
+  link.href = canvas.toDataURL('image/png');
+  link.click();
+
+  // Восстанавливаем выделение
+  selectedIndex = prevSelected;
+  redrawCanvas();
+});
+
+// ============================================================
+// Статус-бар
+// ============================================================
+const toolNames = {
+  arrow: 'Стрелка', text: 'Текст', select: 'Выделение / Перемещение', delete: 'Удаление'
+};
+
+function updateStatus() {
+  status.textContent = `Инструмент: ${toolNames[currentTool] || currentTool} | Элементов: ${annotations.length} | Ctrl+Z — отмена`;
+}
+
+// ============================================================
+// Инициализация
+// ============================================================
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+updateStatus();
+</script>
+</body>
+</html>
